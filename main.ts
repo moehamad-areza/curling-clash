@@ -1,4 +1,6 @@
-// Curling Clash, an entry for make.fun's "Make the best curling game" bounty (Node 22, standard
+// Curling Clash — you (red) against the AI (yellow): drag to aim, pick your turn,
+// then hold to sweep the stone home. Eight stones an end, three ends, real scoring.
+// An entry for make.fun's "Make the best curling game" bounty (Node 22, standard
 // library only): the game is this directory's game/ folder, one self-contained static page a
 // desktop browser loads offline (game/index.html, no library and no network request), and this
 // program hands it in. It copies game/ and screenshots/ from beside this file to /output and
