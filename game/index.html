@@ -583,6 +583,7 @@ var G = {
   view:"follow",           // follow | sheet | house
   thrownStone:null, aiPlan:null, aiTimer:0, settleTimer:0,
   sweep:{held:false, stamina:1, rub:0, active:false},
+  brushTrail:[],           // polished-ice streaks the broom leaves behind, {x,y,life}
   preShot:null, replayFrames:null, replayIdx:0, replayPost:null, replayReturn:null,
   lastCallout:"", shotCount:0, time:0
 };
@@ -610,6 +611,7 @@ function beginTurn(){
   G.stones.push(stone);
   G.thrownStone=stone;
   G.sweep.stamina=1; G.sweep.held=false; G.sweep.active=false;
+  G.brushTrail=[];
   if(G.current==="player"){
     G.phase="aim";
     defaultAim();
@@ -1202,6 +1204,13 @@ function render(){
   ctx.globalAlpha=1;
   var ox=viewW/2-cam.x*cam.scale, oy=viewH/2+cam.y*cam.scale;
   drawSheet(ctx,ox,oy,cam.scale,false);
+  // polished streaks from sweeping: bright wet-ice ribbons that slowly frost over
+  G.brushTrail.forEach(function(p){
+    ctx.fillStyle="rgba(255,255,255,"+(0.30*p.life).toFixed(3)+")";
+    ctx.beginPath();
+    ctx.ellipse(w2sX(p.x),w2sY(p.y),0.30*cam.scale,0.13*cam.scale,0,0,6.283);
+    ctx.fill();
+  });
   if(G.phase==="aim"||G.phase==="aiAim") drawAim();
   var sorted=G.stones.slice().sort(function(a,b){return b.y-a.y;});
   sorted.forEach(function(s){ drawStone(ctx,s,ox,oy,cam.scale,false); });
@@ -1487,6 +1496,14 @@ function tick(now){
     G.sweep.rub=Math.max(0,G.sweep.rub-dt*0.8);
     var target=sweepTargetStone();
     var amt=G.sweep.active?clamp(0.45+0.55*G.sweep.stamina+G.sweep.rub,0,1):0;
+    // leave a visible polished streak where the broom works, fading over a few seconds
+    if(G.sweep.active&&target){
+      var tsp=Math.hypot(target.vx,target.vy)||1;
+      G.brushTrail.push({x:target.x+target.vx/tsp*0.45, y:target.y+target.vy/tsp*0.45, life:1});
+      if(G.brushTrail.length>240) G.brushTrail.splice(0,G.brushTrail.length-240);
+    }
+    G.brushTrail.forEach(function(p){ p.life-=dt*0.22; });
+    G.brushTrail=G.brushTrail.filter(function(p){ return p.life>0; });
     var steps=Math.max(1,Math.ceil(dt/(1/240))), h=dt/steps, impact=0;
     for(var i=0;i<steps;i++){
       var imp=stepPhysics(G.stones,h,target?target.id:-99,amt);
