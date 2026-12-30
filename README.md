@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/best-curling-game-20261228-2125/moehamad-areza/curling-clash/rank.svg)](https://make.fun/bounty/best-curling-game-20261228-2125/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 [![reward](https://make.fun/badge/best-curling-game-20261228-2125/moehamad-areza/curling-clash/reward.svg)](https://make.fun/bounty/best-curling-game-20261228-2125?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 
-Curling Clash is a complete browser curling game: you (red) against an AI opponent (yellow) over 3 ends of 8 stones each, with real curling scoring, drag aiming with a curl preview, in-turn/out-turn choice, hold-to-sweep with stamina, stone collisions for draws, guards and takeouts, a follow camera with house inset, last-shot replay, shot callouts, three AI difficulties, and generated sound. One self-contained HTML file, no network needed.
+Curling Clash is a complete browser curling game: you (red) against an AI opponent (yellow) over 3 ends of 8 stones each, with real curling scoring, drag aiming with a curl preview and rest-position ghost, in-turn/out-turn choice, hold-to-sweep with stamina that leaves a polished brush trail and ice spray on the sheet, a gold ring marking shot rock, stone collisions for draws, guards and takeouts, a follow camera with house inset, last-shot replay, shot callouts, three AI difficulties, and generated sound. One self-contained HTML file, no network needed, playable with mouse, touch, or keyboard.
 
 ## Run it
 
