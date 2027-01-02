@@ -74,6 +74,16 @@
     background:var(--red); color:#fff; font-weight:900; letter-spacing:.18em; font-size:.72rem;
     padding:5px 12px 5px 15px; border-radius:6px; box-shadow:0 6px 18px rgba(0,0,0,.45);}
   #replay-tag.on{display:block;}
+  #strategy-tag{position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:5; display:none;
+    background:linear-gradient(180deg, rgba(58,42,0,.92), rgba(42,30,0,.92)); color:#ffd35c;
+    border:1px solid rgba(245,184,29,.65); font-weight:900; letter-spacing:.04em; font-size:.82rem;
+    padding:6px 14px; border-radius:999px; box-shadow:0 6px 18px rgba(0,0,0,.45); white-space:nowrap;
+    max-width:94%; overflow:hidden; text-overflow:ellipsis;}
+  #strategy-tag.on{display:block;}
+  #strategy-tag.decisive{background:linear-gradient(180deg, rgba(90,10,24,.94), rgba(62,6,16,.94));
+    color:#ffe3e8; border-color:rgba(255,107,128,.8); animation:decisive-pulse 1s ease-in-out infinite;}
+  @keyframes decisive-pulse{0%,100%{transform:translateX(-50%) scale(1);}50%{transform:translateX(-50%) scale(1.06);}}
+  @media (prefers-reduced-motion: reduce){#strategy-tag.decisive{animation:none;}}
   #end-banner{
     position:absolute; left:50%; bottom:16px; transform:translateX(-50%); z-index:6; display:none;
     background:linear-gradient(180deg, rgba(14,38,62,.96), rgba(9,26,44,.96)); border:1px solid rgba(140,200,240,.4);
@@ -254,6 +264,7 @@
     <div id="stage">
       <canvas id="game" aria-label="Curling sheet. Drag to aim, release, then throw. Hold to sweep while the stone slides."></canvas>
       <div id="replay-tag">● REPLAY</div>
+      <div id="strategy-tag" role="status"></div>
       <div id="callout" role="status" aria-live="polite"></div>
       <div id="end-banner">
         <h2 id="end-banner-title">End 1 complete</h2>
@@ -339,8 +350,8 @@
     <ul class="how">
       <li><span class="n">1</span><span><b>Drag on the ice</b> to set your line and weight — left/right for line, up/down for power. The dotted path shows the curl.</span></li>
       <li><span class="n">2</span><span><b>Pick your turn.</b> In-turn curls right, out-turn curls left — the stone bends more as it slows down.</span></li>
-      <li><span class="n">3</span><span><b>Throw</b>, then <b>hold to sweep</b> while it slides. Sweeping carries the stone farther and holds it straighter. Watch the stamina bar.</span></li>
-      <li><span class="n">4</span><span><b>Draw</b> to the button, hide behind a <b>guard</b>, or smash their stone out with a <b>takeout</b>.</span></li>
+      <li><span class="n">3</span><span><b>Throw</b>, then <b>hold to sweep</b> while it slides. Sweeping carries the stone farther and holds it straighter. Watch the stamina bar — and on the <b>last stone of the end</b>, time slows down: sweep it home.</span></li>
+      <li><span class="n">4</span><span><b>Draw</b> to the button, hide behind a <b>guard</b>, or smash their stone out with a <b>takeout</b>. The AI <b>calls its shot</b> before throwing — read the call, then answer it.</span></li>
     </ul>
     <div class="scoring-note"><b>Scoring:</b> after all 16 stones, only the team with the stone closest to the button scores — one point for every stone closer than the opponent's best. The team that scores gives up the hammer (last stone) next end.</div>
     <p class="ctl-label">AI DIFFICULTY</p>
@@ -420,12 +431,25 @@ var AudioFX = {
     }catch(e){ /* audio unavailable */ }
   },
   setMuted:function(m){ this.muted=m; if(this.master) this.master.gain.value=m?0:0.9; },
-  slide:function(speed, sweeping){
+  slide:function(speed, sweeping, intensity){
     if(!this.ctx) return; var t=this.ctx.currentTime;
     var g = speed>0.15 ? clamp(speed/9,0,1)*0.14 : 0;
     this.slideGain.gain.setTargetAtTime(g,t,0.08);
     this.slideFilter.frequency.setTargetAtTime(300+speed*55,t,0.1);
-    this.sweepGain.gain.setTargetAtTime(sweeping?0.05:0,t,0.05);
+    this.sweepGain.gain.setTargetAtTime(sweeping?0.05+0.05*(intensity||0):0,t,0.05);
+  },
+  heartbeat:function(){
+    if(!this.ctx) return; var t=this.ctx.currentTime;
+    [0,0.16].forEach(function(off,i){
+      var o=AudioFX.ctx.createOscillator(); o.type="sine";
+      o.frequency.setValueAtTime(i?52:64,t+off);
+      o.frequency.exponentialRampToValueAtTime(38,t+off+0.13);
+      var g=AudioFX.ctx.createGain();
+      g.gain.setValueAtTime(0.0001,t+off);
+      g.gain.exponentialRampToValueAtTime(i?0.10:0.16,t+off+0.02);
+      g.gain.exponentialRampToValueAtTime(0.001,t+off+0.15);
+      o.connect(g); g.connect(AudioFX.master); o.start(t+off); o.stop(t+off+0.17);
+    });
   },
   clack:function(intensity){
     if(!this.ctx) return; var t=this.ctx.currentTime, v=clamp(intensity,0,1);
@@ -618,7 +642,8 @@ var G = {
   confetti:[],             // celebration burst on big shots / match win (screen space)
   sweepAmt:0,
   preShot:null, replayFrames:null, replayIdx:0, replayPost:null, replayReturn:null,
-  lastCallout:"", shotCount:0, time:0
+  lastCallout:"", shotCount:0, time:0,
+  decisive:false, decisiveLabel:"", aiCall:"", heartbeatT:0
 };
 var cam={x:0,y:6,scale:60};
 var previewCache={key:"",dots:[],rest:null,hit:false};
@@ -638,6 +663,40 @@ function startEnd(){
   G.replayFrames=null;
   beginTurn();
 }
+/* The AI calls its shot out loud, like a skip shouting down the sheet. */
+function aiCallText(plan){
+  var n=G.thrown.ai+1, last=n>=STONES_PER_END;
+  var calls={
+    draw:"🎯 AI calls a draw to the button",
+    guard:"🛡️ AI sets a guard",
+    takeout:"💥 AI goes for the takeout!",
+    peel:"🧹 AI peels the guard away",
+    freeze:"🧊 AI freezes onto your rock",
+    tap:"👆 AI taps its guard in"
+  };
+  var text=calls[plan.kind]||"🎯 AI calls its shot";
+  if(last) text+=" — its last stone!";
+  else if(G.hammer==="ai"&&n>=STONES_PER_END-1) text+=" — hammer coming";
+  return text;
+}
+function aiKindLabel(plan){
+  var labels={draw:"draw",guard:"guard",takeout:"takeout",peel:"guard peel",
+    freeze:"freeze",tap:"tap-in"};
+  return plan?(labels[plan.kind]||plan.kind):"";
+}
+/* A stone that can swing the end (or the match): last stone, or late in a
+   close final end. Sweeping it gets the full slow-motion treatment. */
+function decisiveContext(){
+  if(G.current!=="player") return "";
+  var n=G.thrown.player+1;
+  var close=Math.abs(totalScore("player")-totalScore("ai"))<=2;
+  if(n>=STONES_PER_END)
+    return G.hammer==="player"?"⭐ HAMMER STONE — last stone of the end!"
+                               :"⭐ Last stone of the end — make it count!";
+  if(G.end>=ENDS_TOTAL&&n>=7) return "⭐ Decisive stone — the match is on the line!";
+  if(G.end>=ENDS_TOTAL&&close&&n>=6) return "⭐ Big stone — close match, sweep it home!";
+  return "";
+}
 function beginTurn(){
   G.stones=G.stones.filter(function(s){return s.opacity>0;});
   var stone=newStone(G.current);
@@ -645,14 +704,18 @@ function beginTurn(){
   G.thrownStone=stone;
   G.sweep.stamina=1; G.sweep.held=false; G.sweep.active=false;
   G.brushTrail=[]; G.iceSpray=[];
+  G.decisiveLabel=decisiveContext();
+  G.decisive=!!G.decisiveLabel;
+  G.aiCall="";
   if(G.current==="player"){
     G.phase="aim";
     defaultAim();
   }else{
     G.phase="aiAim";
     G.aiPlan=planAIShot();
+    G.aiCall=aiCallText(G.aiPlan);
     G.aim={angle:G.aiPlan.angle, power:speedToPower(G.aiPlan.speed), curl:G.aiPlan.curl};
-    G.aiTimer=1.35;
+    G.aiTimer=1.7;
   }
   previewCache.key="";
   updateUI();
@@ -810,8 +873,10 @@ function throwStone(){
   s.spin=1; s.curl=curl; s.touched=false;
   G.thrown[team]++; G.shotCount++;
   G.phase="sliding"; G.settleTimer=0;
-  G.sweep.stamina=1; G.sweep.held=false;
+  G.sweep.stamina=1; G.sweep.held=false; G.heartbeatT=0;
   AudioFX.init();
+  if(team==="player"&&G.decisive)
+    showCallout("Last stone!","Hold and rub — sweep it home 🧹");
   updateUI();
 }
 function resolveShot(){
@@ -958,7 +1023,8 @@ function cameraTarget(){
     var s=leadStone();
     if(s){
       var sp=Math.hypot(s.vx,s.vy);
-      return {x:s.x*0.5,y:clamp(s.y+2.7,4.3,21.2),scale:followScale/(1+sp*0.016)};
+      var zoom=(G.decisive&&G.current==="player"&&s.y>15.5)?1.22:1;
+      return {x:s.x*0.5,y:clamp(s.y+2.7,4.3,21.2),scale:followScale*zoom/(1+sp*0.016)};
     }
   }
   return {x:0,y:20.35,scale:clamp(Math.min(viewW/6.5,viewH/8.8),26,170)};
@@ -1096,13 +1162,14 @@ function drawBroom(s){
   ctx.fillStyle="rgba(120,70,0,0.55)";
   for(var i=-3;i<=3;i++) ctx.fillRect(i*hw/3.4-1,hh*0.2,2,hh*0.9);
   ctx.restore();
-  if(G.sweepAmt>0.72&&G.current==="player"){
+  if(G.current==="player"&&(G.sweepAmt>0.72||(G.decisive&&G.sweepAmt>0.4))){
     ctx.save();
-    ctx.font="900 "+Math.max(15,sc*0.30)+"px system-ui"; ctx.textAlign="center";
+    var label=G.decisive?"SWEEP HARD!":"HARD!";
+    ctx.font="900 "+Math.max(15,sc*(G.decisive?0.38:0.30))+"px system-ui"; ctx.textAlign="center";
     ctx.lineWidth=4; ctx.strokeStyle="rgba(8,24,42,0.85)";
     var hy=sy-sc*0.75+Math.sin(G.time*18)*3;
-    ctx.strokeText("HARD!",sx,hy);
-    ctx.fillStyle="#ffd35c"; ctx.fillText("HARD!",sx,hy);
+    ctx.strokeText(label,sx,hy);
+    ctx.fillStyle=G.decisive?"#ff8fa0":"#ffd35c"; ctx.fillText(label,sx,hy);
     ctx.restore();
   }
 }
@@ -1264,14 +1331,15 @@ function render(){
   // polished streaks from sweeping: bright wet-ice ribbons along the stone's
   // path that slowly frost over — wide and glossy so the sweeping reads at a glance
   G.brushTrail.forEach(function(p){
-    var ang=Math.atan2(-(p.dy||1),p.dx||0);
-    ctx.fillStyle="rgba(190,228,255,"+(0.34*p.life).toFixed(3)+")";
+    var ang=Math.atan2(-(p.dy||1),p.dx||0), hot=p.hot?1.18:1;
+    ctx.fillStyle=p.hot?"rgba(255,214,150,"+(0.30*p.life).toFixed(3)+")"
+                        :"rgba(190,228,255,"+(0.34*p.life).toFixed(3)+")";
     ctx.beginPath();
-    ctx.ellipse(w2sX(p.x),w2sY(p.y),0.55*cam.scale,0.30*cam.scale,ang,0,6.283);
+    ctx.ellipse(w2sX(p.x),w2sY(p.y),0.55*hot*cam.scale,0.30*hot*cam.scale,ang,0,6.283);
     ctx.fill();
-    ctx.fillStyle="rgba(255,255,255,"+(0.55*p.life).toFixed(3)+")";
+    ctx.fillStyle="rgba(255,255,255,"+((p.hot?0.65:0.55)*p.life).toFixed(3)+")";
     ctx.beginPath();
-    ctx.ellipse(w2sX(p.x),w2sY(p.y),0.42*cam.scale,0.17*cam.scale,ang,0,6.283);
+    ctx.ellipse(w2sX(p.x),w2sY(p.y),0.42*hot*cam.scale,0.17*hot*cam.scale,ang,0,6.283);
     ctx.fill();
   });
   // ice crystals the broom kicks up
@@ -1327,6 +1395,22 @@ function render(){
     ctx.restore();
   });
   ctx.globalAlpha=1;
+  // decisive-stone drama: pulsing vignette + golden glow on the sliding stone
+  if(G.decisive&&G.phase==="sliding"&&G.current==="player"&&G.thrownStone){
+    var ds=G.thrownStone, dsp=Math.hypot(ds.vx,ds.vy);
+    if(dsp>0.05&&ds.y>13){
+      var pulse=0.5+0.5*Math.sin(G.time*5.2);
+      var vg=ctx.createRadialGradient(viewW/2,viewH/2,Math.min(viewW,viewH)*0.34,
+        viewW/2,viewH/2,Math.max(viewW,viewH)*0.72);
+      vg.addColorStop(0,"rgba(40,0,8,0)");
+      vg.addColorStop(1,"rgba(40,0,8,"+(0.30+0.16*pulse).toFixed(3)+")");
+      ctx.fillStyle=vg; ctx.fillRect(0,0,viewW,viewH);
+      var gr=(STONE_R+0.16+0.05*pulse)*cam.scale;
+      ctx.strokeStyle="rgba(255,193,7,"+(0.65+0.35*pulse).toFixed(3)+")";
+      ctx.lineWidth=Math.max(2.5,cam.scale*0.045);
+      ctx.beginPath(); ctx.arc(w2sX(ds.x),w2sY(ds.y),gr,0,6.283); ctx.stroke();
+    }
+  }
   drawPiP();
   if(G.view!=="sheet"&&viewW>=520) drawMinimap();
 }
@@ -1414,16 +1498,29 @@ function updateUI(){
   pill.style.display=(G.current===G.hammer&&(G.phase==="aim"||G.phase==="aiAim"))?"":"none";
   var status="",sub="";
   var stoneNo=Math.min(STONES_PER_END,G.thrown[G.current]+1);
-  if(G.phase==="aim"){status="Your throw";sub="Stone "+stoneNo+" of 8 · drag on the ice to aim, then throw.";}
-  else if(G.phase==="aiAim"){status="AI is aiming";sub="Stone "+stoneNo+" of 8 · watch the line it picks…";}
-  else if(G.phase==="sliding"&&G.current==="player"){status="Stone sliding!";sub="Hold to sweep — farther and straighter.";}
-  else if(G.phase==="sliding"){status="AI stone sliding";sub="The AI sweepers are ready…";}
+  if(G.phase==="aim"){status=G.decisive?"Your last stone!":"Your throw";
+    sub="Stone "+stoneNo+" of 8 · drag on the ice to aim, then throw.";}
+  else if(G.phase==="aiAim"){status="AI is aiming";
+    sub="Stone "+stoneNo+" of 8 · AI calls: "+aiKindLabel(G.aiPlan)+" — watch its line…";}
+  else if(G.phase==="sliding"&&G.current==="player"){status=G.decisive?"Decisive stone sliding!":"Stone sliding!";
+    sub=G.decisive?"Hold and rub — SWEEP HARD, farther and straighter!":"Hold to sweep — farther and straighter.";}
+  else if(G.phase==="sliding"){status="AI stone sliding";
+    sub="AI called: "+aiKindLabel(G.aiPlan)+" · its sweepers are ready…";}
   else if(G.phase==="endSummary"){status="End "+G.end+" complete";sub="Check the house, then play on.";}
   else if(G.phase==="gameOver"){status="Match over";sub="Final score above.";}
   else if(G.phase==="replay"){status="Replay";sub="Watching the last shot again.";}
   else {status="Ready";sub="Press Play to start.";}
   $("status-line").firstChild.textContent=status+" ";
   $("status-sub").textContent=sub;
+  // strategy / decisive banner over the sheet
+  var tag=$("strategy-tag"), tagText="", tagDecisive=false;
+  if((G.phase==="aiAim"||(G.phase==="sliding"&&G.current==="ai"))&&G.aiCall) tagText=G.aiCall;
+  else if(G.decisive&&(G.phase==="aim"||G.phase==="sliding")&&G.current==="player"){
+    tagText=G.decisiveLabel; tagDecisive=true;
+  }
+  tag.textContent=tagText;
+  tag.classList.toggle("on",!!tagText);
+  tag.classList.toggle("decisive",tagDecisive);
   var btn=$("throw-btn");
   btn.classList.remove("sweep-mode");
   if(G.phase==="aim"){btn.disabled=false;btn.textContent="THROW STONE";}
@@ -1521,6 +1618,7 @@ $("restart-btn").addEventListener("click",function(){
   $("over-overlay").classList.remove("on");
   $("end-banner").classList.remove("on");
   $("menu-overlay").classList.remove("on");
+  $("replay-tag").classList.remove("on");
   G.started=true; resetMatch();
   showCallout("New match","You throw first — AI has the hammer");
 });
@@ -1528,6 +1626,7 @@ $("next-end-btn").addEventListener("click",function(){AudioFX.init();AudioFX.cli
 $("rematch-btn").addEventListener("click",function(){
   AudioFX.init();AudioFX.click();
   $("over-overlay").classList.remove("on");
+  $("replay-tag").classList.remove("on");
   resetMatch();
   showCallout("Rematch!","You throw first — AI has the hammer");
 });
@@ -1618,19 +1717,27 @@ function tick(now){
     else G.sweep.stamina=Math.min(1,G.sweep.stamina+dt*0.10);
     G.sweep.rub=Math.max(0,G.sweep.rub-dt*0.8);
     var target=sweepTargetStone();
-    var amt=G.sweep.active?clamp(0.45+0.55*G.sweep.stamina+G.sweep.rub,0,1):0;
+    var amt=G.sweep.active?clamp(0.45+0.55*G.sweep.stamina+G.sweep.rub+(G.decisive?0.07:0),0,1):0;
     G.sweepAmt=amt;
+    // decisive stone near the house: time dilates so every sweep counts
+    var leadSp=target?Math.hypot(target.vx,target.vy):0;
+    var slowmo=(G.decisive&&G.current==="player"&&target&&target.y>16.5&&leadSp>0.05&&leadSp<3.4)?0.62:1;
+    var dtSim=dt*slowmo;
+    if(slowmo<1){
+      G.heartbeatT-=dt;
+      if(G.heartbeatT<=0){ AudioFX.heartbeat(); G.heartbeatT=0.85; }
+    }
     // leave a visible polished streak where the broom works, fading over a few seconds
     if(G.sweep.active&&target){
       var tsp=Math.hypot(target.vx,target.vy)||1;
       var tdx=target.vx/tsp, tdy=target.vy/tsp;
       var last=G.brushTrail[G.brushTrail.length-1];
       if(!last||Math.hypot(target.x-last.x,target.y-last.y)>0.16){
-        G.brushTrail.push({x:target.x+tdx*0.45, y:target.y+tdy*0.45, dx:tdx, dy:tdy, life:1});
+        G.brushTrail.push({x:target.x+tdx*0.45, y:target.y+tdy*0.45, dx:tdx, dy:tdy, life:1, hot:G.decisive});
         if(G.brushTrail.length>240) G.brushTrail.splice(0,G.brushTrail.length-240);
       }
-      // ice spray off the broom head
-      for(var sp2=0;sp2<3;sp2++){
+      // ice spray off the broom head (a blizzard on the decisive stone)
+      for(var sp2=0;sp2<(G.decisive?7:3);sp2++){
         var side=(Math.random()-0.5)*1.6;
         G.iceSpray.push({
           x:target.x+tdx*0.5+(Math.random()-0.5)*0.5,
@@ -1642,11 +1749,11 @@ function tick(now){
       }
       if(G.iceSpray.length>220) G.iceSpray.splice(0,G.iceSpray.length-220);
     }
-    G.brushTrail.forEach(function(p){ p.life-=dt*0.16; });
+    G.brushTrail.forEach(function(p){ p.life-=dtSim*0.16; });
     G.brushTrail=G.brushTrail.filter(function(p){ return p.life>0; });
-    G.iceSpray.forEach(function(p){ p.x+=p.vx*dt; p.y+=p.vy*dt; p.life-=dt*1.4; });
+    G.iceSpray.forEach(function(p){ p.x+=p.vx*dtSim; p.y+=p.vy*dtSim; p.life-=dtSim*1.4; });
     G.iceSpray=G.iceSpray.filter(function(p){ return p.life>0; });
-    var steps=Math.max(1,Math.ceil(dt/(1/240))), h=dt/steps, impact=0;
+    var steps=Math.max(1,Math.ceil(dtSim/(1/240))), h=dtSim/steps, impact=0;
     for(var i=0;i<steps;i++){
       var imp=stepPhysics(G.stones,h,target?target.id:-99,amt);
       if(imp>impact)impact=imp;
@@ -1661,7 +1768,7 @@ function tick(now){
     G.stones=G.stones.filter(function(s){return s.opacity>0||s===G.thrownStone;});
     if(frameNo%2===0&&G.replayFrames) G.replayFrames.push(cloneStones(G.stones));
     var lead=leadStone();
-    AudioFX.slide(lead?Math.hypot(lead.vx,lead.vy):0,G.sweep.active);
+    AudioFX.slide(lead?Math.hypot(lead.vx,lead.vy):0,G.sweep.active,G.decisive?amt:0);
     $("sweep-fill").style.width=(G.sweep.stamina*100)+"%";
     throwBtn.classList.toggle("sweeping",G.sweep.active&&G.current==="player");
     if(!anyMoving(G.stones)){
